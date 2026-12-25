@@ -147,6 +147,8 @@ enum {
     GAME_ZONE_WMI_GET_THERMAL_MODE = 0x37
 };
 
+constexpr UInt32 SMARTFAN_MODE_CUSTOM = 0xFFU;
+
 // Yoga sensor query IDs: posture then three axes and firmware angle fields.
 // Axis/angle values retain firmware representation; no universal unit assumed.
 enum {
@@ -338,6 +340,7 @@ public:
     bool hasFanMethod{false};
     UInt32 fanCount{0};
     bool hasLightingMethod{false};
+    bool hasGPUMethod{false};
 
     /* Query one GameZone method at instance 0 using zero UInt32 input.
      * result receives low 32 bits of integer reply on transport/type success.
@@ -385,6 +388,9 @@ public:
     /* Write a valid table through Fan_Set_Table and confirm it with Fan_Get_Table. */
     bool setFanTable(const LegionFan::LevelTable &table);
 
+    /* Write a 10-point Legion custom mode fan table (levels 0-10, floor 0..5, non-decreasing). */
+    bool setCustomFanTable(const UInt8 levels[10]);
+
     /* Query Lenovo fan-method sensor ID (CPU=3, GPU=4); caller validates Celsius range. */
     bool getSensorTemperature(UInt32 sensorId, UInt32 *result);
 
@@ -402,6 +408,12 @@ public:
 
     /* Send legacy CPU method 4/6 and confirm the paired getter reads back watts. */
     bool setPowerLimit(UInt32 query, UInt32 watts);
+
+    /* Query extended LENOVO_CPU_METHOD / LENOVO_GPU_METHOD limits into [current, step, min, max, default]. */
+    bool getCPULimit(UInt32 methodId, UInt32 out[5], bool *hasDefault = nullptr);
+    bool setCPULimit(UInt32 methodId, UInt32 value);
+    bool getGPULimit(UInt32 methodId, UInt32 out[5], bool *hasDefault = nullptr);
+    bool setGPULimit(UInt32 methodId, UInt32 value);
 
     /* Query feature 1/2 into [current,step,min,max] watts and explicit mode write policy. */
     bool getOtherModePowerLimit(UInt8 featureId, UInt32 activeThermalMode, UInt32 range[4], bool *writable,
