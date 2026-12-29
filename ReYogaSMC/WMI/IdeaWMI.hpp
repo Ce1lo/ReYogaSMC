@@ -512,6 +512,11 @@ public:
     /* Set ports-lighting state; caller performs app-level readback/recovery tracking. */
     bool setPortLightingStatus(bool enable);
 
+    /* White keyboard backlight via LENOVO_LIGHTING_METHOD component 0 (0=off, 1=low, 2=high). */
+    bool supportsKeyboardBacklightLighting();
+    bool getKeyboardBacklightLevel(UInt8 *level);
+    bool setKeyboardBacklightLevel(UInt8 level);
+
     friend class IdeaVPC;
 
     /* Discover this personality interfaces and publish only validated capability state. */

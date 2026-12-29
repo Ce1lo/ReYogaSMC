@@ -475,6 +475,90 @@ bool IdeaWMIGameZone::setPortLightingStatus(bool enable) {
     return setComponentLighting(5, enable);
 }
 
+bool IdeaWMIGameZone::supportsKeyboardBacklightLighting() {
+    if (!hasLightingMethod)
+        return false;
+
+    const UInt8 count = YWMI->getInstanceCount(LENOVO_LIGHTING_DATA);
+    for (UInt32 instance = 0; instance < count && instance < 32; ++instance) {
+        OSObject *result = nullptr;
+        if (YWMI->queryBlock(LENOVO_LIGHTING_DATA, instance, &result, true) == kIOReturnSuccess) {
+            auto data = OSDynamicCast(OSData, result);
+            if (data && data->getLength() >= 4 && data->getBytesNoCopy() != nullptr) {
+                const auto bytes = static_cast<const UInt8 *>(data->getBytesNoCopy());
+                if (bytes[0] == 0 && bytes[1] == 0 && bytes[2] == 1) {
+                    setProperty("KeyboardLightingCapability", data);
+                    result->release();
+                    return true;
+                }
+            }
+        }
+        OSSafeReleaseNULL(result);
+    }
+
+    // Fallback: probe LENOVO_LIGHTING_METHOD method 1 with component 0 directly.
+    UInt8 probedLevel = 0;
+    if (getKeyboardBacklightLevel(&probedLevel))
+        return true;
+
+    return false;
+}
+
+bool IdeaWMIGameZone::getKeyboardBacklightLevel(UInt8 *level) {
+    if (!hasLightingMethod || !level)
+        return false;
+    const UInt8 component = 0;
+    OSData *in = OSData::withBytes(&component, sizeof(component));
+    if (!in)
+        return false;
+    OSObject *result = nullptr;
+    const IOReturn ret = YWMI->evaluateMethod(LENOVO_LIGHTING_METHOD, 0, 1, &result, in, true);
+    in->release();
+
+    if (ret != kIOReturnSuccess || !result) {
+        OSSafeReleaseNULL(result);
+        return false;
+    }
+    auto data = OSDynamicCast(OSData, result);
+    if (!data || data->getLength() != 2 || data->getBytesNoCopy() == nullptr) {
+        result->release();
+        return false;
+    }
+    const auto bytes = static_cast<const UInt8 *>(data->getBytesNoCopy());
+    setProperty("KeyboardLightingRawState", bytes[0], 8);
+    setProperty("KeyboardLightingRawBrightness", bytes[1], 8);
+    result->release();
+
+    if (bytes[1] > 3)
+        return false;
+    *level = bytes[1] >= 1 ? static_cast<UInt8>(bytes[1] - 1) : 0;
+    return true;
+}
+
+bool IdeaWMIGameZone::setKeyboardBacklightLevel(UInt8 level) {
+    if (!hasLightingMethod || level > 2)
+        return false;
+
+    // Best-effort ownership acquisition; some firmware handles component 0 without it.
+    (void)setGameZoneData(GAME_ZONE_WMI_SET_LIGHT_CTL, 1);
+
+    UInt8 bytes[3] = {0, 0, static_cast<UInt8>(level + 1)};
+    OSData *payload = OSData::withBytes(bytes, sizeof(bytes));
+    if (!payload)
+        return false;
+    OSObject *result = nullptr;
+    const IOReturn ret = YWMI->evaluateMethod(LENOVO_LIGHTING_METHOD, 0, 2, &result, payload, true);
+    payload->release();
+    OSSafeReleaseNULL(result);
+    if (ret != kIOReturnSuccess)
+        return false;
+
+    UInt8 actual = 0;
+    if (!getKeyboardBacklightLevel(&actual))
+        return true; // transport succeeded even if readback unsupported
+    return actual == level;
+}
+
 bool IdeaWMIGameZone::setComponentLighting(UInt8 component, bool enable) {
     if (!hasLightingMethod)
         return false;

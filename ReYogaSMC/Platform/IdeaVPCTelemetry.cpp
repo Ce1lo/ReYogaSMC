@@ -404,10 +404,21 @@ void IdeaVPC::updateFeatureStatus() {
         alwaysOnUSBCap ? "" : "HALS Always-On USB capability is clear", "ACPI");
     add(FnKeyPrompt, FnlockCap && keyboardSetter && getProperty(FnKeyPrompt),
         FnlockCap ? "" : "HALS Fn Lock capability is clear", "ACPI");
-    const bool backlightAvailable =
+    const bool acpiBacklightAvailable =
         backlightCap && (kbdBacklightType != 0 || keyboardSetter) && getProperty(backlightPrompt);
-    add(backlightPrompt, backlightAvailable, backlightCap ? "" : "ACPI backlight unavailable; RGB may use USB HID",
-        "ACPI");
+    bool wmiBacklightAvailable = false;
+    if (!acpiBacklightAvailable && wmig && wmig->supportsKeyboardBacklightLighting()) {
+        UInt8 wmiLevel = 0;
+        if (wmig->getKeyboardBacklightLevel(&wmiLevel)) {
+            backlightLevel = wmiLevel;
+            setProperty(backlightPrompt, backlightLevel, 32);
+            wmiBacklightAvailable = true;
+        }
+    }
+    const bool backlightAvailable = acpiBacklightAvailable || wmiBacklightAvailable;
+    add(backlightPrompt, backlightAvailable,
+        backlightAvailable ? "" : "ACPI/WMI backlight unavailable; RGB may use USB HID",
+        wmiBacklightAvailable ? "WMI Lighting" : "ACPI");
     const bool backlightTimeoutAvailable = backlightAvailable && backlightPoller && backlightWakeObserved;
     add(backlightTimeoutPrompt, backlightTimeoutAvailable,
         !backlightAvailable      ? "ACPI backlight unavailable; RGB may use USB HID"

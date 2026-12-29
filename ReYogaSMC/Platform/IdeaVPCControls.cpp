@@ -294,8 +294,16 @@ bool IdeaVPC::toggleRapidCharge() {
 }
 
 bool IdeaVPC::setBacklight(UInt32 level) {
-    if (!backlightCap)
+    if (!backlightCap) {
+        if (wmig && wmig->supportsKeyboardBacklightLighting()) {
+            if (level > 2 || !wmig->setKeyboardBacklightLevel(static_cast<UInt8>(level)))
+                return false;
+            backlightLevel = level;
+            setProperty(backlightPrompt, backlightLevel, 32);
+            return true;
+        }
         return true;
+    }
 
     if (kbdBacklightType != 0) {
         if (level > 2)
@@ -748,6 +756,15 @@ IOReturn IdeaVPC::setControl(const char *key, OSObject *value) {
     if (!strcmp(key, backlightPrompt)) {
         if (number == nullptr || target > 2)
             return kIOReturnBadArgument;
+        if (!backlightCap) {
+            if (!wmig || !wmig->supportsKeyboardBacklightLighting())
+                return kIOReturnUnsupported;
+            if (!setBacklight(target))
+                return kIOReturnIOError;
+            backlightAutomaticOff = false;
+            rememberBacklight(target);
+            return kIOReturnSuccess;
+        }
 
         return setUserBacklight(target) ? kIOReturnSuccess : kIOReturnIOError;
     }
