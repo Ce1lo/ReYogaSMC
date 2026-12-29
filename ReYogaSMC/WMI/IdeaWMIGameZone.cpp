@@ -486,22 +486,21 @@ bool IdeaWMIGameZone::supportsKeyboardBacklightLighting() {
             auto data = OSDynamicCast(OSData, result);
             if (data && data->getLength() >= 4 && data->getBytesNoCopy() != nullptr) {
                 const auto bytes = static_cast<const UInt8 *>(data->getBytesNoCopy());
-                if (bytes[0] == 0 && bytes[1] == 0 && bytes[2] == 1) {
+                if (bytes[0] == 0) {
                     setProperty("KeyboardLightingCapability", data);
                     result->release();
-                    return true;
+                    break;
                 }
             }
         }
         OSSafeReleaseNULL(result);
     }
 
-    // Fallback: probe LENOVO_LIGHTING_METHOD method 1 with component 0 directly.
+    // Only claim WMI white keyboard backlight support if method 1 returns a valid
+    // non-zero brightness (1..3). On KBLT==1 (4-Zone RGB) firmware, WMBA is a NO-OP
+    // returning LCBL=0 even when LENOVO_LIGHTING_DATA advertises component 0.
     UInt8 probedLevel = 0;
-    if (getKeyboardBacklightLevel(&probedLevel))
-        return true;
-
-    return false;
+    return getKeyboardBacklightLevel(&probedLevel);
 }
 
 bool IdeaWMIGameZone::getKeyboardBacklightLevel(UInt8 *level) {
@@ -529,9 +528,9 @@ bool IdeaWMIGameZone::getKeyboardBacklightLevel(UInt8 *level) {
     setProperty("KeyboardLightingRawBrightness", bytes[1], 8);
     result->release();
 
-    if (bytes[1] > 3)
+    if (bytes[1] == 0 || bytes[1] > 3)
         return false;
-    *level = bytes[1] >= 1 ? static_cast<UInt8>(bytes[1] - 1) : 0;
+    *level = static_cast<UInt8>(bytes[1] - 1);
     return true;
 }
 
@@ -539,9 +538,9 @@ bool IdeaWMIGameZone::setKeyboardBacklightLevel(UInt8 level) {
     if (!hasLightingMethod || level > 2)
         return false;
 
-    // Best-effort ownership acquisition; some firmware handles component 0 without it.
-    (void)setGameZoneData(GAME_ZONE_WMI_SET_LIGHT_CTL, 1);
-
+    // Do NOT call GAME_ZONE_WMI_SET_LIGHT_CTL (0x34 -> EC0.LCON=1): white-only WMBA
+    // writes directly to EC0.NCMD(0x8D, 5/6/7), and setting LCON=1 hijacks lighting
+    // ownership from the EC and disables Fn+Space on 4-Zone RGB laptops.
     UInt8 bytes[3] = {0, 0, static_cast<UInt8>(level + 1)};
     OSData *payload = OSData::withBytes(bytes, sizeof(bytes));
     if (!payload)
@@ -623,8 +622,14 @@ void IdeaWMIGameZone::processWMI() {
     if (hasFanMethod)
         setProperty("LenovoFanMethod", true);
 
-    if (hasLightingMethod)
+    if (hasLightingMethod) {
         setProperty("LenovoLightingMethod", true);
+        if (!supportsKeyboardBacklightLighting()) {
+            // Ensure EC owns keyboard lighting (LCON=0) so Fn+Space works on RGB firmware.
+            if (setGameZoneData(GAME_ZONE_WMI_SET_LIGHT_CTL, 0))
+                setProperty("LightControlOwnerReset", true);
+        }
+    }
 
     if (hasGPUMethod)
         setProperty("LenovoGPUMethod", true);
