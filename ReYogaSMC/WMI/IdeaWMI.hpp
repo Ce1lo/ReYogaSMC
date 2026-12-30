@@ -387,6 +387,7 @@ public:
     bool hasFanMethod{false};
     UInt32 fanCount{0};
     bool hasLightingMethod{false};
+    bool hasGPUMethod{false};
 
     /* Query one GameZone method at instance 0 using zero UInt32 input.
      * result receives low 32 bits of integer reply on transport/type success.

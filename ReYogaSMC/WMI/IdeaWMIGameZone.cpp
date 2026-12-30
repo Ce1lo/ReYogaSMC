@@ -503,12 +503,16 @@ void IdeaWMIGameZone::processWMI() {
 
     hasFanMethod = YWMI->hasMethod(LENOVO_FAN_METHOD);
     hasLightingMethod = YWMI->hasMethod(LENOVO_LIGHTING_METHOD);
+    hasGPUMethod = YWMI->hasMethod(LENOVO_GPU_METHOD);
 
     if (hasFanMethod)
         setProperty("LenovoFanMethod", true);
 
     if (hasLightingMethod)
         setProperty("LenovoLightingMethod", true);
+
+    if (hasGPUMethod)
+        setProperty("LenovoGPUMethod", true);
 
     UInt32 result;
 
