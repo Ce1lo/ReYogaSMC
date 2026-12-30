@@ -1868,6 +1868,30 @@ int main() {
         assert(dev.restorePowerLimits());
         assert(!dev.customLimitsSaved && !dev.customLimitModified[1]);
         assert(dev.mockWMI.cpuCustomValues[10] == 92);
+
+        // Hackintosh spoofed SMBIOS (empty machine/BIOS) succeeds only with verified PCI-matched profile.
+        OSString emptyStr("");
+        OSString pciMatched("pci_matched");
+        OSString unmatched("unmatched");
+        ReYogaNativeProfile gen7Profile{};
+        gen7Profile.id = "legion5-gen7-arh";
+        dev.properties["FirmwareMachineType"] = &emptyStr;
+        dev.properties["FirmwareBIOSFamily"] = &emptyStr;
+        dev.nativeProfile = &gen7Profile;
+        dev.properties["ProfileMatchState"] = &unmatched;
+        dev.updatePowerStatus();
+        assert(!dev.available("CPUTempLimit"));
+        assert(dev.setControl("CPUTempLimit", &eightyEight) == kIOReturnUnsupported);
+
+        dev.properties["ProfileMatchState"] = &pciMatched;
+        dev.updatePowerStatus();
+        assert(dev.available("CPUTempLimit"));
+        assert(dev.setControl("CPUTempLimit", &eightyEight) == kIOReturnSuccess);
+        assert(dev.restorePowerLimits());
+        assert(dev.mockWMI.cpuCustomValues[10] == 92);
+
+        dev.nativeProfile = nullptr;
+        dev.properties.erase("ProfileMatchState");
         dev.properties.erase("FirmwareMachineType");
         dev.properties.erase("FirmwareBIOSFamily");
     }

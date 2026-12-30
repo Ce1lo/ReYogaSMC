@@ -1051,9 +1051,12 @@ void IdeaVPC::controlRequest(OSDictionary *request) {
 bool IdeaVPC::isCustomLimitWriteVerified() const {
     auto machine = OSDynamicCast(OSString, getProperty("FirmwareMachineType"));
     auto bios = OSDynamicCast(OSString, getProperty("FirmwareBIOSFamily"));
+    auto matchState = OSDynamicCast(OSString, getProperty("ProfileMatchState"));
 
     return LegionCustomLimits::isWriteAllowedForIdentity(machine ? machine->getCStringNoCopy() : nullptr,
-                                                         bios ? bios->getCStringNoCopy() : nullptr);
+                                                         bios ? bios->getCStringNoCopy() : nullptr,
+                                                         nativeProfile ? nativeProfile->id : nullptr,
+                                                         matchState ? matchState->getCStringNoCopy() : nullptr);
 }
 
 void IdeaVPC::resetCustomLimitStatus() {

@@ -163,13 +163,20 @@ inline bool parseBuffer(const uint8_t *bytes, uint32_t length, uint32_t out[5], 
     return false;
 }
 
-inline bool isWriteAllowedForIdentity(const char *machineType, const char *biosFamily) {
-    if (!machineType || !biosFamily)
-        return false;
+inline bool isWriteAllowedForIdentity(const char *machineType, const char *biosFamily,
+                                      const char *profileId = nullptr, const char *matchState = nullptr) {
+    const bool hasMachine = machineType && machineType[0] != '\0';
+    const bool hasBios = biosFamily && biosFamily[0] != '\0';
 
     // Hardware-verified write list (before/after/restore readback tested):
     //   Lenovo Legion 5 15ARH7H (82RD), BIOS family JUCN (JUCN68WW).
-    return strcmp(machineType, "82RD") == 0 && strcmp(biosFamily, "JUCN") == 0;
+    if (hasMachine || hasBios)
+        return hasMachine && hasBios && strcmp(machineType, "82RD") == 0 && strcmp(biosFamily, "JUCN") == 0;
+
+    // On Hackintosh SMBIOSes that hide original machine type / BIOS family, allow writes only
+    // when hardware PCI subsystem ID (17aa:3afe) + DSDT OEM LENOVO/CB-01 matched the verified profile.
+    return profileId && matchState && strcmp(profileId, "legion5-gen7-arh") == 0 &&
+           strcmp(matchState, "pci_matched") == 0;
 }
 
 inline bool isValidWriteTarget(const uint32_t range[5], uint32_t target) {

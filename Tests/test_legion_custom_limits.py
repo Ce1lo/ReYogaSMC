@@ -96,11 +96,15 @@ int main() {
     assert(!isValidWriteTarget(gpu_range, 12));
     assert(!isValidWriteTarget(gpu_range, 20));
 
-    // 10. Model/BIOS write gate allows only verified 82RD + JUCN
+    // 10. Model/BIOS write gate allows verified 82RD + JUCN, and PCI-matched spoofed Hackintosh SMBIOS
     assert(isWriteAllowedForIdentity("82RD", "JUCN"));
-    assert(!isWriteAllowedForIdentity("82RE", "JUCN"));
-    assert(!isWriteAllowedForIdentity("82RD", "K9CN"));
-    assert(!isWriteAllowedForIdentity("82N6", "GKCN"));
+    assert(isWriteAllowedForIdentity("", "", "legion5-gen7-arh", "pci_matched"));
+    assert(isWriteAllowedForIdentity(nullptr, nullptr, "legion5-gen7-arh", "pci_matched"));
+    assert(!isWriteAllowedForIdentity("", "", "legion5-gen7-arh", "unmatched"));
+    assert(!isWriteAllowedForIdentity("", "", "legion7-16achg6-gkcn", "pci_matched"));
+    assert(!isWriteAllowedForIdentity("82RE", "JUCN", "legion5-gen7-arh", "pci_matched"));
+    assert(!isWriteAllowedForIdentity("82RD", "K9CN", "legion5-gen7-arh", "pci_matched"));
+    assert(!isWriteAllowedForIdentity("82N6", "GKCN", "legion5-gen7-arh", "pci_matched"));
     assert(!isWriteAllowedForIdentity("", ""));
     assert(!isWriteAllowedForIdentity(nullptr, nullptr));
 
