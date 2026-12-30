@@ -448,6 +448,44 @@ IOReturn IdeaVPC::setControl(const char *key, OSObject *value) {
 
     if (!feature || feature->getObject("Available") != kOSBooleanTrue)
         return kIOReturnUnsupported;
+
+    if (!strcmp(key, "CustomFanTable")) {
+        auto data = OSDynamicCast(OSData, value);
+
+        if (!data || data->getLength() != LegionFan::kTablePoints || data->getBytesNoCopy() == nullptr)
+            return kIOReturnBadArgument;
+
+        if (!wmig || !wmig->hasFanMethod || !isCustomLimitWriteVerified())
+            return kIOReturnUnsupported;
+
+        if (fanCurveLevel[0] != 0 || fanCurveLevel[1] != 0 || fanTableModified)
+            return kIOReturnBusy;
+        UInt32 activeMode = 0;
+
+        if (!wmig->getThermalMode(&activeMode) || activeMode != kGameZoneThermalModeCustom)
+            return kIOReturnNotReady;
+        LegionFan::LevelTable targetTable{};
+        const auto bytes = static_cast<const uint8_t *>(data->getBytesNoCopy());
+
+        for (unsigned i = 0; i < LegionFan::kTablePoints; ++i)
+            targetTable.level[i] = bytes[i];
+
+        if (!LegionFan::validLevelTable(targetTable))
+            return kIOReturnBadArgument;
+
+        if (!customFanTableSaved) {
+            if (!wmig->getFanTable(originalCustomFanTable))
+                return kIOReturnIOError;
+            customFanTableSaved = true;
+        }
+
+        if (!wmig->setFanTable(targetTable))
+            return kIOReturnIOError;
+        setProperty("CustomFanTable", data);
+
+        return kIOReturnSuccess;
+    }
+
     auto number = OSDynamicCast(OSNumber, value);
     auto boolean = OSDynamicCast(OSBoolean, value);
 
@@ -1065,7 +1103,7 @@ void IdeaVPC::resetCustomLimitStatus() {
 }
 
 bool IdeaVPC::restorePowerLimits() {
-    if (!powerLimitsSaved && !customLimitsSaved)
+    if (!powerLimitsSaved && !customLimitsSaved && !customFanTableSaved)
         return true;
     UInt32 profile = 0;
     bool profileValid = false;
@@ -1156,11 +1194,43 @@ bool IdeaVPC::restorePowerLimits() {
         }
         customLimitsSaved = anyCustomRemaining;
 
-        if (!customLimitsSaved && !powerLimitsSaved)
+        if (!customLimitsSaved && !powerLimitsSaved && !customFanTableSaved)
             removeProperty("CPUPowerRestoreReason");
     }
 
-    return !powerLimitsSaved && !customLimitsSaved;
+    if (customFanTableSaved) {
+        UInt32 activeMode = 0;
+
+        if (!wmig || !wmig->getThermalMode(&activeMode))
+            return false;
+
+        if (activeMode != kGameZoneThermalModeCustom) {
+            setProperty("CPUPowerRestoreReason", "Return to Custom mode before restoring its saved fan table");
+
+            return false;
+        }
+
+        if (wmig->setFanTable(originalCustomFanTable)) {
+            customFanTableSaved = false;
+            uint8_t restoredBytes[LegionFan::kTablePoints]{};
+
+            for (unsigned i = 0; i < LegionFan::kTablePoints; ++i)
+                restoredBytes[i] = static_cast<uint8_t>(originalCustomFanTable.level[i]);
+            auto restoredData = OSData::withBytes(restoredBytes, LegionFan::kTablePoints);
+
+            if (restoredData != nullptr) {
+                setProperty("CustomFanTable", restoredData);
+                restoredData->release();
+            }
+        } else {
+            AlwaysLog("Custom fan table restoration failed");
+        }
+
+        if (!customLimitsSaved && !powerLimitsSaved && !customFanTableSaved)
+            removeProperty("CPUPowerRestoreReason");
+    }
+
+    return !powerLimitsSaved && !customLimitsSaved && !customFanTableSaved;
 }
 
 void IdeaVPC::restoreUserControls() {

@@ -272,6 +272,9 @@ private:
     bool customLimitSupported[LegionCustomLimits::kCount]{};
     UInt32 originalCustomLimits[LegionCustomLimits::kCount]{};
     UInt8 customLimitLastStatus[LegionCustomLimits::kCount]{};
+    // Recovery journal for direct CustomFanTable writes (safe readback-verified path for LegionToolkit).
+    bool customFanTableSaved{false};
+    LegionFan::LevelTable originalCustomFanTable{};
 
     /* True when firmware identity matches a hardware-verified model/BIOS for extended writes. */
     bool isCustomLimitWriteVerified() const;

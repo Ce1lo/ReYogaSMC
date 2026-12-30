@@ -425,6 +425,19 @@ struct OSDictionary : OSObject {
     }
 };
 
+struct OSData : OSObject {
+    std::vector<UInt8> storage;
+    OSData() = default;
+    OSData(const void *p, unsigned len) {
+        auto b = static_cast<const UInt8 *>(p);
+        storage.assign(b, b + len);
+    }
+    static OSData *withBytes(const void *p, unsigned len) { return new OSData(p, len); }
+    unsigned getLength() const { return static_cast<unsigned>(storage.size()); }
+    const void *getBytesNoCopy() const { return storage.data(); }
+    void release() {}
+};
+
 struct OSString : OSObject {
     std::string value;
     explicit OSString(std::string v) : value(std::move(v)) {}
@@ -433,6 +446,7 @@ struct OSString : OSObject {
 
 template <typename T> T *OSDynamicCastImpl(OSObject *obj);
 template <> OSNumber *OSDynamicCastImpl<OSNumber>(OSObject *obj) { return dynamic_cast<OSNumber *>(obj); }
+template <> OSData *OSDynamicCastImpl<OSData>(OSObject *obj) { return dynamic_cast<OSData *>(obj); }
 template <> OSBoolean *OSDynamicCastImpl<OSBoolean>(OSObject *obj) { return dynamic_cast<OSBoolean *>(obj); }
 template <> OSDictionary *OSDynamicCastImpl<OSDictionary>(OSObject *obj) { return dynamic_cast<OSDictionary *>(obj); }
 template <> OSString *OSDynamicCastImpl<OSString>(OSObject *obj) { return dynamic_cast<OSString *>(obj); }
@@ -716,6 +730,8 @@ public:
     bool customLimitSupported[LegionCustomLimits::kCount]{};
     UInt32 originalCustomLimits[LegionCustomLimits::kCount]{};
     UInt8 customLimitLastStatus[LegionCustomLimits::kCount]{};
+    bool customFanTableSaved{false};
+    LegionFan::LevelTable originalCustomFanTable{};
     bool isCustomLimitWriteVerified() const;
     void resetCustomLimitStatus();
     bool conservationMode{false};
@@ -1889,6 +1905,33 @@ int main() {
         assert(dev.setControl("CPUTempLimit", &eightyEight) == kIOReturnSuccess);
         assert(dev.restorePowerLimits());
         assert(dev.mockWMI.cpuCustomValues[10] == 92);
+
+        // Safe readback-verified CustomFanTable (local 82RD branch for LegionToolkit).
+        dev.mockWMI.hasFanMethod = true;
+        dev.mockWMI.tablePresent = true;
+        dev.mockWMI.fanTable = {{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}};
+        dev.updatePowerStatus();
+        assert(dev.available("CustomFanTable"));
+
+        // Rejects level 0 (incompatible with decodeGetTable).
+        const UInt8 zeroTbl[10] = {0, 0, 1, 2, 3, 4, 5, 6, 7, 8};
+        OSData zeroData(zeroTbl, sizeof(zeroTbl));
+        assert(dev.setControl("CustomFanTable", &zeroData) == kIOReturnBadArgument);
+
+        // Rejects while app fan curve is active.
+        dev.fanCurveLevel[0] = 3;
+        const UInt8 validTbl[10] = {2, 3, 4, 5, 6, 7, 8, 9, 10, 10};
+        OSData validData(validTbl, sizeof(validTbl));
+        assert(dev.setControl("CustomFanTable", &validData) == kIOReturnBusy);
+        dev.fanCurveLevel[0] = 0;
+
+        // Accepts valid monotonic table via setFanTable (readback verified) and restores on reset.
+        assert(dev.setControl("CustomFanTable", &validData) == kIOReturnSuccess);
+        assert(dev.customFanTableSaved);
+        assert(LegionFan::sameLevelTable(dev.mockWMI.fanTable, {{2, 3, 4, 5, 6, 7, 8, 9, 10, 10}}));
+        assert(dev.restorePowerLimits());
+        assert(!dev.customFanTableSaved);
+        assert(LegionFan::sameLevelTable(dev.mockWMI.fanTable, {{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}}));
 
         dev.nativeProfile = nullptr;
         dev.properties.erase("ProfileMatchState");

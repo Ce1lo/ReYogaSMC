@@ -841,25 +841,61 @@ void IdeaVPC::updateFeatureStatus() {
                                                     : "Available only in Custom thermal mode (0xFF)";
         add(desc.key, writable, reason, desc.isGPU ? "WMI GPU" : "WMI CPU", capState);
     }
-    const bool anyLimitsSaved = powerLimitsSaved || customLimitsSaved;
-    const bool customResetReady = !customLimitsSaved || (customProfileMatches && customWriteVerified);
+    // Real firmware readback for CustomFanTable (never echoes stale inputs).
+    bool fanTableReadable = false;
+    LegionFan::LevelTable activeFanTable{};
+
+    if (wmig && wmig->hasFanMethod && wmig->getFanTable(activeFanTable)) {
+        fanTableReadable = true;
+        uint8_t tableBytes[LegionFan::kTablePoints]{};
+
+        for (unsigned i = 0; i < LegionFan::kTablePoints; ++i)
+            tableBytes[i] = static_cast<uint8_t>(activeFanTable.level[i]);
+        auto tableData = OSData::withBytes(tableBytes, LegionFan::kTablePoints);
+
+        if (tableData != nullptr) {
+            setProperty("CustomFanTable", tableData);
+            tableData->release();
+        }
+    } else {
+        removeProperty("CustomFanTable");
+    }
+    const bool fanCurveIdle = fanCurveLevel[0] == 0 && fanCurveLevel[1] == 0 && !fanTableModified;
+    const bool fanTableWritable = fanTableReadable && customProfileMatches && customWriteVerified && fanCurveIdle;
+    add("CustomFanTable", fanTableWritable,
+        !fanTableReadable      ? "WMI fan table readback unavailable"
+        : !customWriteVerified ? "Extended Custom Mode writes are enabled only on verified models/BIOSes (82RD/JUCN)"
+        : !fanCurveIdle        ? "Stop the active fan curve before editing CustomFanTable"
+        : !customProfileMatches ? "Available only in Custom thermal mode (0xFF)"
+                                : "",
+        "WMI Fan",
+        !fanTableReadable ? ReYogaControl::CapabilityState::unsupported
+        : !customWriteVerified ? ReYogaControl::CapabilityState::readOnly
+        : fanTableWritable ? ReYogaControl::CapabilityState::readWrite
+                           : ReYogaControl::CapabilityState::temporarilyUnavailable);
+
+    const bool anyLimitsSaved = powerLimitsSaved || customLimitsSaved || customFanTableSaved;
+    const bool customResetReady =
+        (!customLimitsSaved && !customFanTableSaved) || (customProfileMatches && customWriteVerified);
     const bool resetAvailable =
         anyLimitsSaved && (!powerLimitsSaved || powerProfileMatches) && customResetReady &&
         (!powerLimitModified[0] || powerSupported[0]) && (!powerLimitModified[1] || powerSupported[1]);
     add("CPUPowerReset", resetAvailable,
-        (powerLimitsSaved && !powerProfileMatches) || (customLimitsSaved && !customProfileMatches)
+        (powerLimitsSaved && !powerProfileMatches) ||
+                ((customLimitsSaved || customFanTableSaved) && !customProfileMatches)
             ? "Return to the modified power profile before resetting its limits"
         : resetAvailable ? ""
                          : "CPU profile reset interface unavailable",
         nativeMode ? "WMI CapData01" : "WMI CPU",
-        (powerLimitsSaved && !powerProfileMatches) || (customLimitsSaved && !customProfileMatches)
+        (powerLimitsSaved && !powerProfileMatches) ||
+                ((customLimitsSaved || customFanTableSaved) && !customProfileMatches)
             ? ReYogaControl::CapabilityState::temporarilyUnavailable
             : ReYogaControl::CapabilityState::unsupported);
     setProperty("CPUPowerModified", anyLimitsSaved);
 
     if (powerLimitsSaved)
         setProperty("CPUPowerPendingProfile", powerLimitsProfile, 32);
-    else if (customLimitsSaved)
+    else if (customLimitsSaved || customFanTableSaved)
         setProperty("CPUPowerPendingProfile", kGameZoneThermalModeCustom, 32);
     else
         removeProperty("CPUPowerPendingProfile");

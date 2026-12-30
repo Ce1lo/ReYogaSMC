@@ -151,9 +151,10 @@ class LegionCustomLimitsTests(unittest.TestCase):
         for text in (vpc_controls, vpc_telemetry):
             self.assertNotIn("CustomModeSupported", text)
             self.assertNotIn("SMARTFAN_MODE_CUSTOM", text)
-            self.assertNotIn("CustomFanTable", text)
             self.assertIn("kGameZoneThermalModeCustom", text)
             self.assertIn("LegionCustomLimits::kDescriptors", text)
+        self.assertIn("wmig->setFanTable(", vpc_controls)
+        self.assertIn("wmig->getFanTable(", vpc_telemetry)
 
     def test_restore_power_limits_keeps_legacy_and_restores_custom(self):
         controls = (ROOT / "ReYogaSMC/Platform/IdeaVPCControls.cpp").read_text(encoding="utf-8")
