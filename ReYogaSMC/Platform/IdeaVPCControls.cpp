@@ -458,6 +458,9 @@ IOReturn IdeaVPC::setControl(const char *key, OSObject *value) {
         if (!wmig || !wmig->hasFanMethod || !isCustomLimitWriteVerified())
             return kIOReturnUnsupported;
 
+        if (powerLimitsSaved && !powerLimitsGlobal && powerLimitsProfile != kGameZoneThermalModeCustom)
+            return kIOReturnNotReady;
+
         if (fanCurveLevel[0] != 0 || fanCurveLevel[1] != 0 || fanTableModified)
             return kIOReturnBusy;
         UInt32 activeMode = 0;
@@ -507,6 +510,9 @@ IOReturn IdeaVPC::setControl(const char *key, OSObject *value) {
 
         if (!isCustomLimitWriteVerified())
             return kIOReturnUnsupported;
+
+        if (powerLimitsSaved && !powerLimitsGlobal && powerLimitsProfile != kGameZoneThermalModeCustom)
+            return kIOReturnNotReady;
         UInt32 activeMode = 0;
 
         if (!wmig->getThermalMode(&activeMode) || activeMode != kGameZoneThermalModeCustom)
@@ -713,17 +719,23 @@ IOReturn IdeaVPC::setControl(const char *key, OSObject *value) {
         auto currentFullFan = getProperty(fullFanPrompt);
         const bool keepFullFan = currentFullFan == kOSBooleanTrue;
         UInt32 currentProfile = 0;
+        const bool hasPendingLimits =
+            (powerLimitsSaved && !powerLimitsGlobal) || customLimitsSaved || customFanTableSaved;
+        const UInt32 pendingProfile =
+            (powerLimitsSaved && !powerLimitsGlobal) ? powerLimitsProfile : kGameZoneThermalModeCustom;
 
-        if (powerLimitsSaved && !powerLimitsGlobal && wmig &&
-            (powerLimitsUseNative ? wmig->getThermalMode(&currentProfile)
-                                  : wmig->getGameZoneData(GAME_ZONE_WMI_GET_SMARTFAN_MODE, &currentProfile)) &&
-            currentProfile != powerLimitsProfile) {
-            if (target != powerLimitsProfile)
+        if (hasPendingLimits && wmig &&
+            ((powerLimitsSaved && !powerLimitsGlobal && !powerLimitsUseNative)
+                 ? wmig->getGameZoneData(GAME_ZONE_WMI_GET_SMARTFAN_MODE, &currentProfile)
+                 : wmig->getThermalMode(&currentProfile)) &&
+            currentProfile != pendingProfile) {
+            if (target != pendingProfile)
                 return kIOReturnNotReady;
 
             if (!wmig->setGameZoneData(GAME_ZONE_WMI_SET_SMARTFAN_MODE, target))
                 return kIOReturnIOError;
             setProperty(smartFanPrompt, target, 32);
+            resetCustomLimitStatus();
             const bool limitsRestored = restorePowerLimits();
             const bool fullFanRestored = !keepFullFan || reapplyFanFullSpeed();
 

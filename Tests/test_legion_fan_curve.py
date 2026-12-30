@@ -1933,6 +1933,23 @@ int main() {
         assert(!dev.customFanTableSaved);
         assert(LegionFan::sameLevelTable(dev.mockWMI.fanTable, {{1, 2, 3, 4, 5, 6, 7, 8, 9, 10}}));
 
+        // Fn+Q external exit from Custom mode must allow switching BACK to Custom (0xFF) to restore & unlock.
+        dev.gzSmartFanCap = true;
+        dev.gzCustomThermalCap = true;
+        dev.mockWMI.thermalMode = 0xFF;
+        dev.updatePowerStatus();
+        assert(dev.setControl("CPUTempLimit", &eightyEight) == kIOReturnSuccess);
+        assert(dev.customLimitsSaved && dev.mockWMI.cpuCustomValues[10] == 88);
+        dev.mockWMI.thermalMode = 2; // External Fn+Q switched to Balanced
+        OSNumber perfMode(3), customMode(0xFF);
+        assert(dev.setControl("SmartFanMode", &perfMode) == kIOReturnNotReady);
+        assert(dev.setControl("SmartFanMode", &customMode) == kIOReturnSuccess);
+        assert(!dev.customLimitsSaved && dev.mockWMI.cpuCustomValues[10] == 92);
+        assert(dev.setControl("SmartFanMode", &perfMode) == kIOReturnSuccess);
+        dev.mockWMI.thermalMode = 0xFF;
+        dev.gzSmartFanCap = false;
+        dev.gzCustomThermalCap = false;
+
         dev.nativeProfile = nullptr;
         dev.properties.erase("ProfileMatchState");
         dev.properties.erase("FirmwareMachineType");

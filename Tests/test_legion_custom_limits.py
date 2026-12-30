@@ -80,6 +80,15 @@ int main() {
     put_le32(bad_def20 + 16, 100);
     assert(!parseBuffer(bad_def20, sizeof(bad_def20), out, &hasDefault));
 
+    // 7b. Reject unverified legacy 20-byte layout {cur, step, min, max, default}
+    uint8_t legacy20[20] = {};
+    put_le32(legacy20 + 0, 90);
+    put_le32(legacy20 + 4, 1);
+    put_le32(legacy20 + 8, 35);
+    put_le32(legacy20 + 12, 95);
+    put_le32(legacy20 + 16, 65);
+    assert(!parseBuffer(legacy20, sizeof(legacy20), out, &hasDefault));
+
     // 8. Reject step == 0, min >= max, unaligned range
     uint8_t bad_step[16] = {};
     put_le32(bad_step + 0, 50);
