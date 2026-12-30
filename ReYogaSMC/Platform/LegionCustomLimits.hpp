@@ -1,0 +1,185 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#ifndef LegionCustomLimits_hpp
+#define LegionCustomLimits_hpp
+
+#include <stdint.h>
+#include <string.h>
+
+/* Shared contract for Lenovo Gen 7+ Custom Mode (0xFF) extended CPU/GPU limits.
+ * Header-only and free of IOKit types so host unit tests exercise the exact kernel parser,
+ * descriptor table, and model/BIOS write gate.
+ */
+namespace LegionCustomLimits {
+
+enum class ReadStatus : uint8_t {
+    ok = 0,
+    unsupported,
+    transientError,
+};
+
+struct Descriptor {
+    const char *key;
+    bool isGPU;
+    uint32_t getMethod;
+    uint32_t setMethod;
+};
+
+static constexpr unsigned kCount = 7;
+
+// WMB3 (LENOVO_CPU_METHOD) method IDs observed in 82RD JUCN68WW DSDT:
+//   8/9   GCC3 (20B): CPU Peak Power (pPPT / PL3)
+//   10/11 CGTB (5B):  CPU Temperature Limit (ALIB 0x0C, SMUF=0x03)
+//   12/13 (optional): APU sPPT Power
+//   16/17 CGBB (20B): CPU Cross-Load Power (ALIB 0x0C, SMUF=0x05 when DBFS=1)
+static constexpr uint32_t kCPUMethodGetPeak = 8;
+static constexpr uint32_t kCPUMethodSetPeak = 9;
+static constexpr uint32_t kCPUMethodGetTempLimit = 10;
+static constexpr uint32_t kCPUMethodSetTempLimit = 11;
+static constexpr uint32_t kCPUMethodGetAPUsPPT = 12;
+static constexpr uint32_t kCPUMethodSetAPUsPPT = 13;
+static constexpr uint32_t kCPUMethodGetCrossLoad = 16;
+static constexpr uint32_t kCPUMethodSetCrossLoad = 17;
+
+// WMB4 (LENOVO_GPU_METHOD) method IDs observed in 82RD JUCN68WW DSDT:
+//   3/4 DTGG (16B): GPU PPAB (Dynamic Boost) Power
+//   5/6 CTGG (16B): GPU Configurable TGP Power
+//   8/9 GGTB (5B):  GPU Temperature Limit
+static constexpr uint32_t kGPUMethodGetPPAB = 3;
+static constexpr uint32_t kGPUMethodSetPPAB = 4;
+static constexpr uint32_t kGPUMethodGetCTGP = 5;
+static constexpr uint32_t kGPUMethodSetCTGP = 6;
+static constexpr uint32_t kGPUMethodGetTempLimit = 8;
+static constexpr uint32_t kGPUMethodSetTempLimit = 9;
+
+static constexpr Descriptor kDescriptors[kCount] = {
+    {"CPUPeakPower", false, kCPUMethodGetPeak, kCPUMethodSetPeak},
+    {"CPUTempLimit", false, kCPUMethodGetTempLimit, kCPUMethodSetTempLimit},
+    {"APUsPPTPower", false, kCPUMethodGetAPUsPPT, kCPUMethodSetAPUsPPT},
+    {"CPUCrossLoadPower", false, kCPUMethodGetCrossLoad, kCPUMethodSetCrossLoad},
+    {"GPUPPABPower", true, kGPUMethodGetPPAB, kGPUMethodSetPPAB},
+    {"GPUcTGPPower", true, kGPUMethodGetCTGP, kGPUMethodSetCTGP},
+    {"GPUTempLimit", true, kGPUMethodGetTempLimit, kGPUMethodSetTempLimit},
+};
+
+inline bool validNormalizedRange(const uint32_t out[5], bool hasDefault, bool allowZeroCurrent) {
+    const uint32_t cur = out[0];
+    const uint32_t step = out[1];
+    const uint32_t minVal = out[2];
+    const uint32_t maxVal = out[3];
+    const uint32_t defVal = out[4];
+
+    if (step == 0 || minVal >= maxVal || (maxVal - minVal) % step != 0)
+        return false;
+
+    if (allowZeroCurrent ? (cur != 0 && (cur < minVal || cur > maxVal)) : (cur < minVal || cur > maxVal))
+        return false;
+
+    if (hasDefault && (defVal < minVal || defVal > maxVal))
+        return false;
+
+    return true;
+}
+
+inline uint32_t readLE32(const uint8_t *p) {
+    return uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24);
+}
+
+/* Strictly parse only the three documented Lenovo limit buffer sizes:
+ *   5 bytes  (CGTB/GGTB): byte fields {cur, default, step, min, max}
+ *   16 bytes (GCC1/GCC2/DTGG/CTGG): uint32 LE {cur, step, min, max}
+ *   20 bytes (GCC3/CGBB): uint32 LE {cur, default, step, min, max} (or legacy {cur, step, min, max, default})
+ * Any other length (e.g. 18 bytes with trailing junk) is rejected.
+ * Output layout: out[0]=cur, out[1]=step, out[2]=min, out[3]=max, out[4]=default (0 if !hasDefault).
+ */
+inline bool parseBuffer(const uint8_t *bytes, uint32_t length, uint32_t out[5], bool *hasDefault,
+                        bool allowZeroCurrent = true) {
+    if (!bytes || !out)
+        return false;
+
+    out[0] = out[1] = out[2] = out[3] = out[4] = 0;
+
+    if (hasDefault)
+        *hasDefault = false;
+
+    if (length == 5) {
+        // CGTB / GGTB: {cur, default, step, min, max}
+        const uint32_t parsed[5] = {bytes[0], bytes[2], bytes[3], bytes[4], bytes[1]};
+
+        if (!validNormalizedRange(parsed, true, allowZeroCurrent))
+            return false;
+
+        for (unsigned i = 0; i < 5; ++i)
+            out[i] = parsed[i];
+
+        if (hasDefault)
+            *hasDefault = true;
+
+        return true;
+    }
+
+    if (length == 16) {
+        const uint32_t parsed[5] = {readLE32(bytes), readLE32(bytes + 4), readLE32(bytes + 8), readLE32(bytes + 12), 0};
+
+        if (!validNormalizedRange(parsed, false, allowZeroCurrent))
+            return false;
+
+        for (unsigned i = 0; i < 5; ++i)
+            out[i] = parsed[i];
+
+        return true;
+    }
+
+    if (length == 20) {
+        const uint32_t d[5] = {readLE32(bytes), readLE32(bytes + 4), readLE32(bytes + 8), readLE32(bytes + 12),
+                               readLE32(bytes + 16)};
+        // Lenovo Gen 7 20-byte layout (GCC3 / CGBB): {cur, default, step, min, max}
+        const uint32_t gen7[5] = {d[0], d[2], d[3], d[4], d[1]};
+
+        if (validNormalizedRange(gen7, true, allowZeroCurrent)) {
+            for (unsigned i = 0; i < 5; ++i)
+                out[i] = gen7[i];
+
+            if (hasDefault)
+                *hasDefault = true;
+
+            return true;
+        }
+        // Fallback for 20-byte {cur, step, min, max, default} records.
+        const uint32_t legacy[5] = {d[0], d[1], d[2], d[3], d[4]};
+
+        if (validNormalizedRange(legacy, true, allowZeroCurrent)) {
+            for (unsigned i = 0; i < 5; ++i)
+                out[i] = legacy[i];
+
+            if (hasDefault)
+                *hasDefault = true;
+
+            return true;
+        }
+
+        return false;
+    }
+
+    return false;
+}
+
+inline bool isWriteAllowedForIdentity(const char *machineType, const char *biosFamily) {
+    if (!machineType || !biosFamily)
+        return false;
+
+    // Hardware-verified write list (before/after/restore readback tested):
+    //   Lenovo Legion 5 15ARH7H (82RD), BIOS family JUCN (JUCN68WW).
+    return strcmp(machineType, "82RD") == 0 && strcmp(biosFamily, "JUCN") == 0;
+}
+
+inline bool isValidWriteTarget(const uint32_t range[5], uint32_t target) {
+    const uint32_t step = range[1];
+    const uint32_t minVal = range[2];
+    const uint32_t maxVal = range[3];
+
+    return step > 0 && minVal < maxVal && target >= minVal && target <= maxVal && (target - minVal) % step == 0;
+}
+
+} // namespace LegionCustomLimits
+
+#endif /* LegionCustomLimits_hpp */

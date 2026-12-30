@@ -746,6 +746,7 @@ IOReturn IdeaVPC::setPowerStateGated(unsigned long state, IOService *device) {
 
     if (state != 0) {
         telemetryAwake = true;
+        resetCustomLimitStatus();
         auto currentFullFan = getProperty(fullFanPrompt);
 
         if (currentFullFan == kOSBooleanTrue)

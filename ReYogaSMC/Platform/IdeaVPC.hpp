@@ -7,6 +7,7 @@
 #include "ReYogaVPC.hpp"
 #include "../FirmwareIdentity.hpp"
 #include "LegionFanCurve.hpp"
+#include "LegionCustomLimits.hpp"
 #include <pexpert/pexpert.h>
 
 // Legacy brightness recovery poll delay in milliseconds, not telemetry cadence.
@@ -264,6 +265,19 @@ private:
     bool powerLimitUsesWMIO[2]{false, false};
     UInt32 originalPowerLimits[2]{0, 0};
     UInt32 powerLimitsProfile{0};
+
+    // Gate-owned recovery journal for extended Gen 7+ Custom Mode (0xFF) CPU/GPU limits.
+    bool customLimitsSaved{false};
+    bool customLimitModified[LegionCustomLimits::kCount]{};
+    bool customLimitSupported[LegionCustomLimits::kCount]{};
+    UInt32 originalCustomLimits[LegionCustomLimits::kCount]{};
+    UInt8 customLimitLastStatus[LegionCustomLimits::kCount]{};
+
+    /* True when firmware identity matches a hardware-verified model/BIOS for extended writes. */
+    bool isCustomLimitWriteVerified() const;
+
+    /* Clear cached transient failure status so subsequent telemetry polls retry cleanly. */
+    void resetCustomLimitStatus();
 
     /* Stop/restart eligible telemetry and restore modified controls across Off/On. */
     IOReturn setPowerStateGated(unsigned long state, IOService *device);

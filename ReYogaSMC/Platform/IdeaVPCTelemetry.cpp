@@ -776,20 +776,91 @@ void IdeaVPC::updateFeatureStatus() {
 
     const bool nativeMode = powerLimitsSaved ? powerLimitsUseNative : nativePowerLimitActive;
     const bool powerProfileMatches = nativeMode ? nativeProfileMatches : legacyProfileMatches;
-    const bool resetAvailable = powerLimitsSaved && powerProfileMatches &&
-                                (!powerLimitModified[0] || powerSupported[0]) &&
-                                (!powerLimitModified[1] || powerSupported[1]);
+    const bool customProfileMatches = thermalModeKnown && activeThermalMode == kGameZoneThermalModeCustom;
+    const bool customWriteVerified = isCustomLimitWriteVerified();
+
+    for (unsigned i = 0; i < LegionCustomLimits::kCount; ++i) {
+        const auto &desc = LegionCustomLimits::kDescriptors[i];
+        customLimitSupported[i] = false;
+
+        if (!wmig || (desc.isGPU && !wmig->hasGPUMethod)) {
+            add(desc.key, false, "WMI interface unavailable", desc.isGPU ? "WMI GPU" : "WMI CPU",
+                ReYogaControl::CapabilityState::unsupported);
+            removeProperty(desc.key);
+            continue;
+        }
+        UInt32 extRange[5] = {};
+        bool hasDefault = false;
+        LegionCustomLimits::ReadStatus readStatus = LegionCustomLimits::ReadStatus::unsupported;
+        const bool got = desc.isGPU ? wmig->getGPULimit(desc.getMethod, extRange, &hasDefault, &readStatus)
+                                    : wmig->getCPULimit(desc.getMethod, extRange, &hasDefault, &readStatus);
+        customLimitLastStatus[i] = static_cast<UInt8>(readStatus);
+
+        if (!got) {
+            const bool isTransient = readStatus == LegionCustomLimits::ReadStatus::transientError;
+            add(desc.key, false,
+                isTransient ? "Temporary WMI read failure; will retry on next refresh"
+                            : "Limit not reported by this firmware",
+                desc.isGPU ? "WMI GPU" : "WMI CPU",
+                isTransient ? ReYogaControl::CapabilityState::temporarilyUnavailable
+                            : ReYogaControl::CapabilityState::unsupported);
+            removeProperty(desc.key);
+            continue;
+        }
+        customLimitSupported[i] = true;
+        auto entry = OSDictionary::withCapacity(hasDefault ? 4 : 3);
+
+        if (entry != nullptr) {
+            auto stepNum = OSNumber::withNumber(extRange[1], 32);
+            auto minNum = OSNumber::withNumber(extRange[2], 32);
+            auto maxNum = OSNumber::withNumber(extRange[3], 32);
+            auto defNum = hasDefault ? OSNumber::withNumber(extRange[4], 32) : nullptr;
+
+            if (stepNum != nullptr && minNum != nullptr && maxNum != nullptr && (!hasDefault || defNum != nullptr)) {
+                entry->setObject("Step", stepNum);
+                entry->setObject("Min", minNum);
+                entry->setObject("Max", maxNum);
+
+                if (hasDefault)
+                    entry->setObject("Default", defNum);
+                ranges->setObject(desc.key, entry);
+            }
+            OSSafeReleaseNULL(stepNum);
+            OSSafeReleaseNULL(minNum);
+            OSSafeReleaseNULL(maxNum);
+            OSSafeReleaseNULL(defNum);
+            entry->release();
+        }
+        setProperty(desc.key, extRange[0], 32);
+        const bool writable = customProfileMatches && customWriteVerified;
+        const auto capState = !customWriteVerified   ? ReYogaControl::CapabilityState::readOnly
+                              : customProfileMatches ? ReYogaControl::CapabilityState::readWrite
+                                                     : ReYogaControl::CapabilityState::temporarilyUnavailable;
+        const char *reason = !customWriteVerified ? "Extended Custom Mode writes are enabled only on verified models/BIOSes (82RD/JUCN)"
+                             : customProfileMatches ? ""
+                                                    : "Available only in Custom thermal mode (0xFF)";
+        add(desc.key, writable, reason, desc.isGPU ? "WMI GPU" : "WMI CPU", capState);
+    }
+    const bool anyLimitsSaved = powerLimitsSaved || customLimitsSaved;
+    const bool customResetReady = !customLimitsSaved || (customProfileMatches && customWriteVerified);
+    const bool resetAvailable =
+        anyLimitsSaved && (!powerLimitsSaved || powerProfileMatches) && customResetReady &&
+        (!powerLimitModified[0] || powerSupported[0]) && (!powerLimitModified[1] || powerSupported[1]);
     add("CPUPowerReset", resetAvailable,
-        !powerProfileMatches ? "Return to the modified power profile before resetting its limits"
-        : resetAvailable     ? ""
-                             : "CPU profile reset interface unavailable",
+        (powerLimitsSaved && !powerProfileMatches) || (customLimitsSaved && !customProfileMatches)
+            ? "Return to the modified power profile before resetting its limits"
+        : resetAvailable ? ""
+                         : "CPU profile reset interface unavailable",
         nativeMode ? "WMI CapData01" : "WMI CPU",
-        !powerProfileMatches ? ReYogaControl::CapabilityState::temporarilyUnavailable
-                             : ReYogaControl::CapabilityState::unsupported);
-    setProperty("CPUPowerModified", powerLimitsSaved);
+        (powerLimitsSaved && !powerProfileMatches) || (customLimitsSaved && !customProfileMatches)
+            ? ReYogaControl::CapabilityState::temporarilyUnavailable
+            : ReYogaControl::CapabilityState::unsupported);
+    setProperty("CPUPowerModified", anyLimitsSaved);
 
     if (powerLimitsSaved)
         setProperty("CPUPowerPendingProfile", powerLimitsProfile, 32);
+    else if (customLimitsSaved)
+        setProperty("CPUPowerPendingProfile", kGameZoneThermalModeCustom, 32);
     else
         removeProperty("CPUPowerPendingProfile");
     setProperty("CPUPowerReset", static_cast<UInt64>(0), 32);

@@ -6,6 +6,7 @@
 
 #include <stdatomic.h>
 #include "ReYogaWMI.hpp"
+#include "../Platform/LegionCustomLimits.hpp"
 
 // Battery string-block instance indices: manufacturer, hardware ID, manufacture
 // date for batteries 0 then 1. These are indices, not battery command selectors.
@@ -454,6 +455,22 @@ public:
 
     /* Send a legacy CPU method setter (kCPUMethodSet*) and confirm the paired getter reads back watts. */
     bool setPowerLimit(UInt32 query, UInt32 watts);
+
+    /* Query an extended Gen 7+ Custom Mode CPU limit (5B/16B/20B) into [cur, step, min, max, default].
+     * Distinguishes unsupported methods from transient evaluation failures via status.
+     */
+    bool getCPULimit(UInt32 methodId, UInt32 out[5], bool *hasDefault = nullptr,
+                     LegionCustomLimits::ReadStatus *status = nullptr);
+
+    /* Send an extended CPU limit setter and confirm the paired getter reads back value. */
+    bool setCPULimit(UInt32 methodId, UInt32 value);
+
+    /* Query an extended Gen 7+ Custom Mode GPU limit (5B/16B/20B) into [cur, step, min, max, default]. */
+    bool getGPULimit(UInt32 methodId, UInt32 out[5], bool *hasDefault = nullptr,
+                     LegionCustomLimits::ReadStatus *status = nullptr);
+
+    /* Send an extended GPU limit setter and confirm the paired getter reads back value. */
+    bool setGPULimit(UInt32 methodId, UInt32 value);
 
     /* Query a CapData01 CPU feature (kOtherModeFeatureCPU*) into [current, step, min, max] watts and its
      * thermal mode write policy. */

@@ -273,6 +273,8 @@ class IdeaVPCFanCurveCompiledTests(unittest.TestCase):
                 function(production, 'bool IdeaVPC::fullSpeedAllowedInMode('),
                 function(production, 'bool IdeaVPC::reapplyFanFullSpeed('),
                 function(production, 'IOReturn IdeaVPC::setControl('),
+                function(production, 'bool IdeaVPC::isCustomLimitWriteVerified('),
+                function(production, 'void IdeaVPC::resetCustomLimitStatus('),
                 function(production, 'bool IdeaVPC::restorePowerLimits('),
             ]
         )
@@ -291,6 +293,7 @@ class IdeaVPCFanCurveCompiledTests(unittest.TestCase):
 #include "ReYogaSMC/ControlValidation.hpp"
 #include "ReYogaSMC/FirmwareIdentity.hpp"
 #include "ReYogaSMC/Platform/LegionFanCurve.hpp"
+#include "ReYogaSMC/Platform/LegionCustomLimits.hpp"
 #include "ReYogaSMC/SensorDescriptors.hpp"
 #include <cassert>
 #include <algorithm>
@@ -341,6 +344,7 @@ struct ReYogaVPC {
 };
 struct IOMemoryMap;
 inline void OSSafeReleaseNULL(IOMemoryMap *&map) { map = nullptr; }
+template <typename T> inline void OSSafeReleaseNULL(T *&obj) { if (obj) { obj->release(); obj = nullptr; } }
 
 enum {
     GAME_ZONE_WMI_CAP_SMARTFAN = 0x2B,
@@ -421,10 +425,17 @@ struct OSDictionary : OSObject {
     }
 };
 
+struct OSString : OSObject {
+    std::string value;
+    explicit OSString(std::string v) : value(std::move(v)) {}
+    const char *getCStringNoCopy() const { return value.c_str(); }
+};
+
 template <typename T> T *OSDynamicCastImpl(OSObject *obj);
 template <> OSNumber *OSDynamicCastImpl<OSNumber>(OSObject *obj) { return dynamic_cast<OSNumber *>(obj); }
 template <> OSBoolean *OSDynamicCastImpl<OSBoolean>(OSObject *obj) { return dynamic_cast<OSBoolean *>(obj); }
 template <> OSDictionary *OSDynamicCastImpl<OSDictionary>(OSObject *obj) { return dynamic_cast<OSDictionary *>(obj); }
+template <> OSString *OSDynamicCastImpl<OSString>(OSObject *obj) { return dynamic_cast<OSString *>(obj); }
 #define OSDynamicCast(Type, obj) OSDynamicCastImpl<Type>(static_cast<OSObject *>(obj))
 
 struct MockACPI {
@@ -449,6 +460,66 @@ struct LenovoFanRange {
 
 struct IdeaWMIGameZone {
     bool hasFanMethod{false};
+    bool hasGPUMethod{false};
+    bool customLimitTransientError{false};
+    std::map<UInt32, UInt32> cpuCustomValues{{8, 90}, {10, 92}, {16, 55}};
+    std::map<UInt32, UInt32> gpuCustomValues{{3, 15}, {5, 35}, {8, 85}};
+    bool getCPULimit(UInt32 methodId, UInt32 out[5], bool *hasDefault = nullptr,
+                     LegionCustomLimits::ReadStatus *status = nullptr) {
+        if (customLimitTransientError) {
+            if (status) *status = LegionCustomLimits::ReadStatus::transientError;
+            return false;
+        }
+        auto found = cpuCustomValues.find(methodId);
+        if (found == cpuCustomValues.end()) {
+            if (status) *status = LegionCustomLimits::ReadStatus::unsupported;
+            return false;
+        }
+        out[0] = found->second;
+        out[1] = 1;
+        out[2] = (methodId == 10) ? 85 : (methodId == 16 ? 15 : 35);
+        out[3] = (methodId == 10) ? 100 : (methodId == 16 ? 55 : 95);
+        out[4] = (methodId == 10) ? 90 : (methodId == 16 ? 45 : 65);
+        if (hasDefault) *hasDefault = true;
+        if (status) *status = LegionCustomLimits::ReadStatus::ok;
+        return true;
+    }
+    bool setCPULimit(UInt32 methodId, UInt32 value) {
+        UInt32 getId = methodId - 1;
+        if (!cpuCustomValues.count(getId)) return false;
+        cpuCustomValues[getId] = value;
+        return true;
+    }
+    bool getGPULimit(UInt32 methodId, UInt32 out[5], bool *hasDefault = nullptr,
+                     LegionCustomLimits::ReadStatus *status = nullptr) {
+        if (!hasGPUMethod) {
+            if (status) *status = LegionCustomLimits::ReadStatus::unsupported;
+            return false;
+        }
+        if (customLimitTransientError) {
+            if (status) *status = LegionCustomLimits::ReadStatus::transientError;
+            return false;
+        }
+        auto found = gpuCustomValues.find(methodId);
+        if (found == gpuCustomValues.end()) {
+            if (status) *status = LegionCustomLimits::ReadStatus::unsupported;
+            return false;
+        }
+        out[0] = found->second;
+        out[1] = (methodId == 8) ? 1 : 5;
+        out[2] = (methodId == 8) ? 76 : 0;
+        out[3] = (methodId == 8) ? 87 : (methodId == 3 ? 15 : 35);
+        out[4] = (methodId == 8) ? 87 : 0;
+        if (hasDefault) *hasDefault = (methodId == 8);
+        if (status) *status = LegionCustomLimits::ReadStatus::ok;
+        return true;
+    }
+    bool setGPULimit(UInt32 methodId, UInt32 value) {
+        UInt32 getId = methodId - 1;
+        if (!hasGPUMethod || !gpuCustomValues.count(getId)) return false;
+        gpuCustomValues[getId] = value;
+        return true;
+    }
     bool tablePresent{false};
     bool tableWriteFails{false};
     bool tableIgnoresWrites{false};
@@ -640,6 +711,13 @@ public:
     bool powerLimitUsesWMIO[2]{false, false};
     UInt32 powerLimitsProfile{0};
     UInt32 originalPowerLimits[2]{0, 0};
+    bool customLimitsSaved{false};
+    bool customLimitModified[LegionCustomLimits::kCount]{};
+    bool customLimitSupported[LegionCustomLimits::kCount]{};
+    UInt32 originalCustomLimits[LegionCustomLimits::kCount]{};
+    UInt8 customLimitLastStatus[LegionCustomLimits::kCount]{};
+    bool isCustomLimitWriteVerified() const;
+    void resetCustomLimitStatus();
     bool conservationMode{false};
     bool rapidChargeMode{false};
     bool touchpadCap{false};
@@ -711,9 +789,9 @@ public:
         featureDict.child = &featureEntry;
     }
 
-    OSObject *getProperty(const char *key) {
-        if (!strcmp(key, "FeatureStatus")) return &featureDict;
-        if (!strcmp(key, smartFanPrompt)) return &profileProperty;
+    OSObject *getProperty(const char *key) const {
+        if (!strcmp(key, "FeatureStatus")) return const_cast<OSDictionary *>(&featureDict);
+        if (!strcmp(key, smartFanPrompt)) return const_cast<OSNumber *>(&profileProperty);
         auto found = properties.find(key);
         return found != properties.end() ? found->second : nullptr;
     }
@@ -1748,6 +1826,52 @@ int main() {
     dev.mockEC.ryf0 = 0xFFFF;
     assert(dev.readPlatformFanRPM(0, rpm, &ctrl) == kIOReturnUnderrun && rpm == 0 && ctrl == 0xff);
     assert(dev.readPlatformFanRPM(2, rpm, &ctrl) == kIOReturnBadArgument);
+
+    // Extended Custom Mode (0xFF) limits: model/BIOS gate, save/restore, and transient recovery.
+    {
+        dev.safeMode = false;
+        dev.wmig = &dev.mockWMI;
+        dev.mockWMI.thermalMode = 0xFF;
+        dev.mockWMI.thermalReadable = true;
+        dev.mockWMI.hasGPUMethod = true;
+        dev.mockWMI.customLimitTransientError = false;
+        dev.customLimitsSaved = false;
+        for (unsigned i = 0; i < LegionCustomLimits::kCount; ++i)
+            dev.customLimitModified[i] = false;
+
+        OSString badMachine("82N6"), badBios("GKCN");
+        dev.properties["FirmwareMachineType"] = &badMachine;
+        dev.properties["FirmwareBIOSFamily"] = &badBios;
+        dev.updatePowerStatus();
+        assert(!dev.available("CPUTempLimit"));
+        OSNumber eightyEight(88);
+        assert(dev.setControl("CPUTempLimit", &eightyEight) == kIOReturnUnsupported);
+
+        OSString okMachine("82RD"), okBios("JUCN");
+        dev.properties["FirmwareMachineType"] = &okMachine;
+        dev.properties["FirmwareBIOSFamily"] = &okBios;
+        dev.mockWMI.customLimitTransientError = true;
+        dev.updatePowerStatus();
+        assert(!dev.available("CPUTempLimit"));
+        assert(dev.customLimitLastStatus[1] == static_cast<UInt8>(LegionCustomLimits::ReadStatus::transientError));
+
+        // Recovers automatically on next refresh once transient error clears.
+        dev.mockWMI.customLimitTransientError = false;
+        dev.updatePowerStatus();
+        assert(dev.available("CPUTempLimit"));
+        assert(dev.customLimitLastStatus[1] == static_cast<UInt8>(LegionCustomLimits::ReadStatus::ok));
+
+        assert(dev.setControl("CPUTempLimit", &eightyEight) == kIOReturnSuccess);
+        assert(dev.customLimitsSaved && dev.customLimitModified[1] && dev.originalCustomLimits[1] == 92);
+        assert(dev.mockWMI.cpuCustomValues[10] == 88);
+
+        assert(dev.restorePowerLimits());
+        assert(!dev.customLimitsSaved && !dev.customLimitModified[1]);
+        assert(dev.mockWMI.cpuCustomValues[10] == 92);
+        dev.properties.erase("FirmwareMachineType");
+        dev.properties.erase("FirmwareBIOSFamily");
+    }
+
     dev.safeMode = true;
     assert(dev.readPlatformFanRPM(0, rpm, &ctrl) == kIOReturnUnsupported);
     return 0;

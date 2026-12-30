@@ -676,3 +676,103 @@ bool IdeaWMIGameZone::setPowerLimit(UInt32 query, UInt32 watts) {
 
     return getPowerLimit(query - 1, readback) && readback[0] == watts;
 }
+
+namespace {
+bool queryWmiLimitRange(WMI *wmi, const char *guid, UInt32 methodId, UInt32 out[5], bool *hasDefault,
+                        LegionCustomLimits::ReadStatus *status) {
+    if (status)
+        *status = LegionCustomLimits::ReadStatus::unsupported;
+
+    if (!wmi || !guid || !out || !wmi->hasMethod(guid))
+        return false;
+    OSObject *result = nullptr;
+    auto input = OSNumber::withNumber(0ULL, 32);
+
+    if (input == nullptr) {
+        if (status)
+            *status = LegionCustomLimits::ReadStatus::transientError;
+
+        return false;
+    }
+    const IOReturn ret = wmi->evaluateMethod(guid, 0, methodId, &result, input, true);
+    input->release();
+
+    if (ret != kIOReturnSuccess) {
+        OSSafeReleaseNULL(result);
+
+        if (status)
+            *status = LegionCustomLimits::ReadStatus::transientError;
+
+        return false;
+    }
+    auto data = OSDynamicCast(OSData, result);
+    const bool valid = data && data->getBytesNoCopy() != nullptr &&
+                       LegionCustomLimits::parseBuffer(static_cast<const uint8_t *>(data->getBytesNoCopy()),
+                                                       static_cast<uint32_t>(data->getLength()), out, hasDefault, true);
+    OSSafeReleaseNULL(result);
+
+    if (status)
+        *status = valid ? LegionCustomLimits::ReadStatus::ok : LegionCustomLimits::ReadStatus::unsupported;
+
+    return valid;
+}
+
+bool setWmiLimitValue(WMI *wmi, const char *guid, UInt32 methodId, UInt32 value) {
+    if (!wmi || !guid || !wmi->hasMethod(guid))
+        return false;
+    OSObject *result = nullptr;
+    auto input = OSNumber::withNumber(value, 32);
+
+    if (input == nullptr)
+        return false;
+    const IOReturn ret = wmi->evaluateMethod(guid, 0, methodId, &result, input, true);
+    input->release();
+    OSSafeReleaseNULL(result);
+
+    return ret == kIOReturnSuccess;
+}
+} // namespace
+
+bool IdeaWMIGameZone::getCPULimit(UInt32 methodId, UInt32 out[5], bool *hasDefault,
+                                  LegionCustomLimits::ReadStatus *status) {
+    if (methodId != LegionCustomLimits::kCPUMethodGetPeak && methodId != LegionCustomLimits::kCPUMethodGetTempLimit &&
+        methodId != LegionCustomLimits::kCPUMethodGetAPUsPPT && methodId != LegionCustomLimits::kCPUMethodGetCrossLoad)
+        return false;
+
+    return queryWmiLimitRange(YWMI, LENOVO_CPU_METHOD, methodId, out, hasDefault, status);
+}
+
+bool IdeaWMIGameZone::setCPULimit(UInt32 methodId, UInt32 value) {
+    if (methodId != LegionCustomLimits::kCPUMethodSetPeak && methodId != LegionCustomLimits::kCPUMethodSetTempLimit &&
+        methodId != LegionCustomLimits::kCPUMethodSetAPUsPPT && methodId != LegionCustomLimits::kCPUMethodSetCrossLoad)
+        return false;
+
+    if (!setWmiLimitValue(YWMI, LENOVO_CPU_METHOD, methodId, value))
+        return false;
+    UInt32 readback[5] = {};
+
+    return getCPULimit(methodId - 1, readback) && readback[0] == value;
+}
+
+bool IdeaWMIGameZone::getGPULimit(UInt32 methodId, UInt32 out[5], bool *hasDefault,
+                                  LegionCustomLimits::ReadStatus *status) {
+    if (!hasGPUMethod ||
+        (methodId != LegionCustomLimits::kGPUMethodGetPPAB && methodId != LegionCustomLimits::kGPUMethodGetCTGP &&
+         methodId != LegionCustomLimits::kGPUMethodGetTempLimit))
+        return false;
+
+    return queryWmiLimitRange(YWMI, LENOVO_GPU_METHOD, methodId, out, hasDefault, status);
+}
+
+bool IdeaWMIGameZone::setGPULimit(UInt32 methodId, UInt32 value) {
+    if (!hasGPUMethod ||
+        (methodId != LegionCustomLimits::kGPUMethodSetPPAB && methodId != LegionCustomLimits::kGPUMethodSetCTGP &&
+         methodId != LegionCustomLimits::kGPUMethodSetTempLimit))
+        return false;
+
+    if (!setWmiLimitValue(YWMI, LENOVO_GPU_METHOD, methodId, value))
+        return false;
+    UInt32 readback[5] = {};
+
+    return getGPULimit(methodId - 1, readback) && readback[0] == value;
+}
